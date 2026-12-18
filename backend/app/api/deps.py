@@ -2,6 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -18,7 +19,9 @@ from app.repositories.auth_repo import AuthRepository
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
+@lru_cache
 def get_revocation_store() -> TokenRevocationStore:
+    """Singleton TokenRevocationStore so in-memory fallback persists across requests."""
     try:
         redis = get_redis_client()
     except Exception:
@@ -26,7 +29,9 @@ def get_revocation_store() -> TokenRevocationStore:
     return TokenRevocationStore(redis)
 
 
+@lru_cache
 def get_rate_limiter() -> RateLimiter:
+    """Singleton RateLimiter so in-memory fallback persists across requests."""
     try:
         redis = get_redis_client()
     except Exception:
@@ -82,8 +87,10 @@ async def require_admin(user: User = Depends(get_current_user)) -> User:
 
 
 def get_client_ip(request: Request) -> str:
-    """Extract client IP safely (first X-Forwarded-For hop or socket peer)."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """Extract client IP safely; ignore X-Forwarded-For unless TRUST_PROXY_HEADERS=true."""
+    settings = get_settings()
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"

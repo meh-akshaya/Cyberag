@@ -1,4 +1,4 @@
-"""Structured JSON logging with request correlation IDs and secret scrubbing."""
+"""Structured JSON logging with request correlation IDs and DLP secret scrubbing."""
 
 import contextvars
 import json
@@ -7,27 +7,30 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from app.security.dlp import redact_secrets
+
 request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
 _SENSITIVE_KEY_PATTERN = re.compile(
     r"(password|secret|token|api[_-]?key|authorization|credential)", re.IGNORECASE
 )
-_BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 
 
 def scrub_log_value(key: str, value: Any) -> Any:
-    """Redact sensitive values before emitting structured logs."""
+    """Redact sensitive keys and secret patterns before emitting structured logs."""
     if _SENSITIVE_KEY_PATTERN.search(key):
         return "[REDACTED]"
     if isinstance(value, str):
-        return _BEARER_PATTERN.sub(r"\1[REDACTED]", value)
+        return redact_secrets(value).text
     if isinstance(value, dict):
         return {k: scrub_log_value(str(k), v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_log_value(key, item) for item in value]
     return value
 
 
 class JsonLogFormatter(logging.Formatter):
-    """Formats log records as single-line JSON for log aggregators."""
+    """Formats log records as single-line JSON with secret redaction across message & exceptions."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -35,7 +38,7 @@ class JsonLogFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "request_id": request_id_ctx.get("-"),
-            "message": _BEARER_PATTERN.sub(r"\1[REDACTED]", record.getMessage()),
+            "message": redact_secrets(record.getMessage()).text,
         }
         extra_fields = getattr(record, "extra_fields", None)
         if isinstance(extra_fields, dict):
@@ -43,7 +46,7 @@ class JsonLogFormatter(logging.Formatter):
                 payload[k] = scrub_log_value(str(k), v)
 
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = redact_secrets(self.formatException(record.exc_info)).text
 
         return json.dumps(payload, default=str)
 

@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     APP_ENV: Literal["development", "test", "production"] = "development"
     DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
+    TRUST_PROXY_HEADERS: bool = False
 
     # Authentication & JWT
     JWT_SECRET_KEY: str = Field(
@@ -39,6 +40,7 @@ class Settings(BaseSettings):
     )
     JWT_ALGORITHM: Literal["HS256"] = "HS256"
     JWT_ISSUER: str = "cybersec-rag"
+    JWT_AUDIENCE: str = "cybersec-rag-api"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=120)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=90)
 
@@ -63,10 +65,14 @@ class Settings(BaseSettings):
     MIN_RELEVANCE_SCORE: float = Field(default=0.15, ge=0.0, le=1.0)
     MAX_CONTEXT_TOKENS: int = Field(default=3500, ge=500, le=16000)
 
+    # AI Security Thresholds
+    INJECTION_QUARANTINE_THRESHOLD: float = Field(default=0.75, ge=0.1, le=1.0)
+    INJECTION_QUERY_BLOCK_THRESHOLD: float = Field(default=0.85, ge=0.1, le=1.0)
+
     # LLM Provider Configuration
     LLM_PROVIDER: Literal["gemini", "openai_compatible"] = "gemini"
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
@@ -76,6 +82,7 @@ class Settings(BaseSettings):
     UPLOAD_DIR: Path = Path("./data/uploads")
     MAX_UPLOAD_SIZE_MB: int = Field(default=25, ge=1, le=100)
     MAX_PDF_PAGES: int = Field(default=250, ge=1, le=2000)
+    MAX_EXTRACTED_TEXT_CHARS: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
 
     # CORS
     CORS_ORIGINS: list[str] = ["http://localhost:3000"]

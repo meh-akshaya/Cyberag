@@ -44,6 +44,17 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
+_DUMMY_ARGON2_HASH: str | None = None
+
+
+def verify_dummy_password(plain_password: str) -> None:
+    """Run constant-cost Argon2id work when user lookup misses to prevent timing side-channels."""
+    global _DUMMY_ARGON2_HASH
+    if _DUMMY_ARGON2_HASH is None:
+        _DUMMY_ARGON2_HASH = _password_hasher.hash("dummy-timing-equalizer-password")
+    verify_password(plain_password, _DUMMY_ARGON2_HASH)
+
+
 def needs_password_rehash(password_hash: str) -> bool:
     """Check if an existing Argon2id hash should be upgraded on successful login."""
     return _password_hasher.check_needs_rehash(password_hash)
@@ -82,6 +93,7 @@ def create_access_token(
         "jti": jti,
         "type": "access",
         "iss": cfg.JWT_ISSUER,
+        "aud": cfg.JWT_AUDIENCE,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
@@ -109,6 +121,7 @@ def create_refresh_token(
         "family_id": fam,
         "type": "refresh",
         "iss": cfg.JWT_ISSUER,
+        "aud": cfg.JWT_AUDIENCE,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
@@ -132,7 +145,8 @@ def decode_token(
             cfg.JWT_SECRET_KEY,
             algorithms=[cfg.JWT_ALGORITHM],
             issuer=cfg.JWT_ISSUER,
-            options={"require": ["exp", "iat", "sub", "jti", "type", "iss"]},
+            audience=cfg.JWT_AUDIENCE,
+            options={"require": ["exp", "iat", "sub", "jti", "type", "iss", "aud"]},
         )
     except jwt.PyJWTError as exc:
         raise AuthenticationError("Invalid or expired token.") from exc

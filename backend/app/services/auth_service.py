@@ -16,6 +16,7 @@ from app.core.security_auth import (
     hash_password,
     hash_token,
     needs_password_rehash,
+    verify_dummy_password,
     verify_password,
 )
 from app.models.audit import AuditLog, SecurityEvent
@@ -95,11 +96,13 @@ class AuthService:
         user_agent: str | None = None,
     ) -> TokenPairResponse:
         user = await self.repo.get_user_by_email(payload.email)
-        if (
-            user is None
-            or not user.is_active
-            or not verify_password(payload.password, user.password_hash)
-        ):
+        if user is None:
+            verify_dummy_password(payload.password)
+            password_ok = False
+        else:
+            password_ok = verify_password(payload.password, user.password_hash)
+
+        if user is None or not user.is_active or not password_ok:
             self.session.add(
                 AuditLog(
                     actor_user_id=user.id if user else None,
