@@ -1,4 +1,4 @@
-"""Liveness and readiness probes checking PostgreSQL, pgvector, and Redis."""
+"""Liveness and readiness probes checking PostgreSQL, pgvector, Redis, and model health."""
 
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
@@ -6,6 +6,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db_session, get_redis_client
+from app.rag.embeddings import get_embedding_provider
+from app.rag.reranker import get_reranker
 
 router = APIRouter(prefix="/health", tags=["Health"])
 
@@ -17,7 +19,7 @@ async def liveness() -> dict[str, str]:
 
 @router.get("/ready")
 async def readiness(session: AsyncSession = Depends(get_db_session)) -> JSONResponse:
-    checks: dict[str, str] = {}
+    checks: dict[str, object] = {}
     healthy = True
 
     try:
@@ -42,7 +44,15 @@ async def readiness(session: AsyncSession = Depends(get_db_session)) -> JSONResp
     except Exception:
         checks["redis"] = "unavailable"
 
+    reranker = get_reranker()
+    if hasattr(reranker, "get_health"):
+        checks["reranker"] = reranker.get_health()
+    embedder = get_embedding_provider()
+    if hasattr(embedder, "get_health"):
+        checks["embeddings"] = embedder.get_health()
+
     code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(
-        status_code=code, content={"status": "ready" if healthy else "degraded", "checks": checks}
+        status_code=code,
+        content={"status": "ready" if healthy else "degraded", "checks": checks},
     )
