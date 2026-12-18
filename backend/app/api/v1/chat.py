@@ -12,7 +12,7 @@ from app.core.config import Settings, get_settings
 from app.core.rate_limit import RateLimiter
 from app.db.session import get_db_session
 from app.models.auth import User
-from app.models.chat import Conversation, Message
+from app.models.chat import Conversation, Message, RetrievalLog
 from app.rag.embeddings import EmbeddingProvider, get_embedding_provider
 from app.rag.llm_provider import LLMProvider, get_llm_provider
 from app.rag.pipeline import RagPipeline
@@ -84,6 +84,11 @@ async def get_conversation(
         select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.asc())
     )
     msgs = (await session.execute(msg_stmt)).scalars().all()
+    rlog_stmt = select(RetrievalLog.message_id, RetrievalLog.reranked_results_json).where(
+        RetrievalLog.conversation_id == conv.id,
+        RetrievalLog.message_id.is_not(None),
+    )
+    retrieved_by_msg = {row[0]: (row[1] or []) for row in (await session.execute(rlog_stmt)).all()}
     return ConversationDetailResponse(
         id=conv.id,
         user_id=conv.user_id,
@@ -98,7 +103,7 @@ async def get_conversation(
                 role=m.role,
                 content=m.content,
                 citations=m.citations_json,
-                retrieved_chunks=[],
+                retrieved_chunks=retrieved_by_msg.get(m.id, []),
                 model_used=m.model_used,
                 created_at=m.created_at,
             )

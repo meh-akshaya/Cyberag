@@ -104,18 +104,16 @@ class HybridRetriever:
         collection_ids: list[uuid.UUID] | None,
         category: str | None,
     ) -> list[Any]:
-        is_admin = user.role.name == "admin"
+        # Enforce strict owner/visibility isolation even for admin assistant queries so
+        # private documents owned by other users never leak into cross-user RAG context.
         predicates: list[Any] = [
             Document.status == "indexed",
             DocumentChunk.is_quarantined.is_(False),
+            or_(
+                DocumentCollection.owner_id == user.id,
+                DocumentCollection.visibility.in_(("shared_read", "curated_public")),
+            ),
         ]
-        if not is_admin:
-            predicates.append(
-                or_(
-                    DocumentCollection.owner_id == user.id,
-                    DocumentCollection.visibility.in_(("shared_read", "curated_public")),
-                )
-            )
         if collection_ids:
             predicates.append(DocumentChunk.collection_id.in_(collection_ids))
         if category:
@@ -246,13 +244,14 @@ class HybridRetriever:
             entry.rrf_score += 1.0 / (rrf_k + rank)
 
         for rank, item in enumerate(fts_rows, start=1):
-            entry = by_id.get(item.chunk_id)
-            if entry is None:
-                entry = item
-                by_id[item.chunk_id] = entry
+            existing = by_id.get(item.chunk_id)
+            if existing is None:
+                by_id[item.chunk_id] = item
+                target = item
             else:
-                entry.fts_score = item.fts_score
-            entry.rrf_score += 1.0 / (rrf_k + rank)
+                existing.fts_score = item.fts_score
+                target = existing
+            target.rrf_score += 1.0 / (rrf_k + rank)
 
         sorted_chunks = sorted(by_id.values(), key=lambda c: c.rrf_score, reverse=True)
 

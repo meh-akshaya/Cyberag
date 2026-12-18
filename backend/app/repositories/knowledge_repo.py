@@ -173,6 +173,7 @@ class KnowledgeRepository:
         vectors: list[list[float]],
         model_name: str,
         dimensions: int,
+        is_quarantined: bool = False,
     ) -> int:
         for row_data, vector in zip(chunk_rows, vectors, strict=True):
             chunk = DocumentChunk(
@@ -185,7 +186,7 @@ class KnowledgeRepository:
                 content=row_data["content"],
                 token_count=row_data["token_count"],
                 metadata_json=row_data["metadata_json"],
-                is_quarantined=False,
+                is_quarantined=is_quarantined,
             )
             self.session.add(chunk)
             await self.session.flush()

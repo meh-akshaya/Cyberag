@@ -12,6 +12,8 @@ from app.core.exceptions import AppError
 
 ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
 MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MiB decompression cap
+MAX_DOCX_ENTRIES = 1000
+MAX_COMPRESSION_RATIO = 100
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ def validate_upload_bytes(
     settings: Settings | None = None,
 ) -> ValidatedUpload:
     """Validate uploaded file extension, size, magic bytes, and content safety."""
+    del content_type  # Untrusted client MIME header is ignored in favor of signature checks.
     cfg = settings or get_settings()
     safe_name = sanitize_filename(filename)
     ext = Path(safe_name).suffix.lower()
@@ -100,7 +103,7 @@ def validate_upload_bytes(
     return ValidatedUpload(
         safe_filename=safe_name,
         extension=ext,
-        mime_type=canonical_mime if content_type else canonical_mime,
+        mime_type=canonical_mime,
         file_size_bytes=size,
         sha256_hash=sha256_hash,
         raw_bytes=raw_bytes,
@@ -108,20 +111,52 @@ def validate_upload_bytes(
 
 
 def _validate_docx_archive(raw_bytes: bytes) -> None:
-    """Verify DOCX structure and guard against ZIP-bomb decompression."""
+    """Verify DOCX structure and guard against ZIP bombs and spoofed header sizes."""
     try:
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-            names = set(zf.namelist())
+            infos = zf.infolist()
+            if len(infos) > MAX_DOCX_ENTRIES:
+                raise AppError(
+                    "DOCX archive contains too many entries.",
+                    status_code=400,
+                    error_code="archive_limit_exceeded",
+                )
+            names = {info.filename for info in infos}
             if "word/document.xml" not in names:
                 raise AppError(
                     "Invalid DOCX archive: missing word/document.xml.",
                     status_code=400,
                     error_code="invalid_docx",
                 )
-            total_uncompressed = sum(info.file_size for info in zf.infolist())
-            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+
+            declared_uncompressed = sum(max(0, info.file_size) for info in infos)
+            if declared_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
                 raise AppError(
                     "DOCX archive exceeds uncompressed safety threshold.",
+                    status_code=400,
+                    error_code="archive_limit_exceeded",
+                )
+
+            # Actually stream entries in bounded chunks to defeat lying central-directory headers
+            total_actual = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                with zf.open(info, "r") as member:
+                    while True:
+                        chunk = member.read(65536)
+                        if not chunk:
+                            break
+                        total_actual += len(chunk)
+                        if total_actual > MAX_DOCX_UNCOMPRESSED_BYTES:
+                            raise AppError(
+                                "DOCX archive exceeded uncompressed safety limit during read.",
+                                status_code=400,
+                                error_code="archive_limit_exceeded",
+                            )
+            if len(raw_bytes) > 0 and (total_actual / len(raw_bytes)) > MAX_COMPRESSION_RATIO:
+                raise AppError(
+                    "DOCX archive compression ratio exceeds safety threshold.",
                     status_code=400,
                     error_code="archive_limit_exceeded",
                 )

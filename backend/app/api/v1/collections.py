@@ -3,6 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +12,7 @@ from app.core.exceptions import AuthorizationError, ConflictError
 from app.db.session import get_db_session
 from app.models.audit import AuditLog
 from app.models.auth import User
+from app.models.knowledge import Document
 from app.repositories.knowledge_repo import KnowledgeRepository
 from app.schemas.knowledge import CollectionCreate, CollectionResponse, CollectionUpdate
 
@@ -103,7 +105,30 @@ async def update_collection(
     if payload.visibility is not None:
         col.visibility = payload.visibility
 
-    await session.commit()
+    session.add(
+        AuditLog(
+            actor_user_id=user.id,
+            action="collection.update",
+            resource_type="collection",
+            resource_id=str(collection_id),
+            outcome="success",
+            metadata_json={"visibility": col.visibility, "category": col.category},
+        )
+    )
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ConflictError("You already have a collection with this name.") from exc
+
+    doc_count = int(
+        (
+            await session.execute(
+                select(func.count(Document.id)).where(Document.collection_id == col.id)
+            )
+        ).scalar()
+        or 0
+    )
     return CollectionResponse(
         id=col.id,
         owner_id=col.owner_id,
@@ -111,7 +136,7 @@ async def update_collection(
         description=col.description,
         category=col.category,
         visibility=col.visibility,
-        document_count=0,
+        document_count=doc_count,
         created_at=col.created_at,
     )
 

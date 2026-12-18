@@ -1,5 +1,6 @@
 """LLM provider abstraction: Gemini primary + OpenAI-compatible alternative."""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Protocol
@@ -28,7 +29,7 @@ class LLMProvider(Protocol):
 class GeminiLLMProvider:
     """Primary LLM provider backed by the Google Gemini API (`google-genai`)."""
 
-    def __init__(self, api_key: str, model_name: str = "gemini-2.5-flash") -> None:
+    def __init__(self, api_key: str, model_name: str = "gemini-3.5-flash-lite") -> None:
         self.api_key = api_key
         self.model_name = model_name
 
@@ -42,43 +43,62 @@ class GeminiLLMProvider:
 
         return genai.Client(api_key=self.api_key)
 
+    @staticmethod
+    def _is_transient_error(exc: Exception) -> bool:
+        msg = str(exc)
+        return any(code in msg for code in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"))
+
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         from google.genai import types
 
         client = self._require_client()
-        try:
-            response = await client.aio.models.generate_content(
-                model=self.model_name,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    temperature=0.2,
-                ),
-            )
-            return response.text or ""
-        except Exception as exc:
-            logger.error("Gemini API error: %s", exc)
-            raise LLMProviderUnavailableError("Gemini generation request failed.") from exc
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                response = await client.aio.models.generate_content(
+                    model=self.model_name,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.2,
+                    ),
+                )
+                return response.text or ""
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2 and self._is_transient_error(exc):
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                logger.error("Gemini API error: %s", exc)
+                raise LLMProviderUnavailableError("Gemini generation request failed.") from exc
+        raise LLMProviderUnavailableError("Gemini generation request failed.") from last_exc
 
     async def stream(self, system_prompt: str, user_prompt: str) -> AsyncIterator[str]:
         from google.genai import types
 
         client = self._require_client()
-        try:
-            stream_resp = await client.aio.models.generate_content_stream(
-                model=self.model_name,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    temperature=0.2,
-                ),
-            )
-            async for chunk in stream_resp:
-                if chunk.text:
-                    yield chunk.text
-        except Exception as exc:
-            logger.error("Gemini streaming error: %s", exc)
-            raise LLMProviderUnavailableError("Gemini streaming request failed.") from exc
+        for attempt in range(3):
+            yielded_any = False
+            try:
+                stream_resp = await client.aio.models.generate_content_stream(
+                    model=self.model_name,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.2,
+                    ),
+                )
+                async for chunk in stream_resp:
+                    if chunk.text:
+                        yielded_any = True
+                        yield chunk.text
+                return
+            except Exception as exc:
+                if not yielded_any and attempt < 2 and self._is_transient_error(exc):
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                logger.error("Gemini streaming error: %s", exc)
+                raise LLMProviderUnavailableError("Gemini streaming request failed.") from exc
 
 
 class OpenAICompatibleLLMProvider:

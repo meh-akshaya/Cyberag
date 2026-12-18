@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_client_ip, get_current_user, get_rate_limiter
 from app.core.config import Settings, get_settings
+from app.core.exceptions import AppError
 from app.core.rate_limit import RateLimiter
 from app.db.session import get_db_session
 from app.ingestion.pipeline import DocumentIngestionPipeline
@@ -57,7 +58,24 @@ async def upload_document(
     await rate_limiter.check(
         f"doc:upload:{user.id}:{get_client_ip(request)}", limit=30, window_seconds=300
     )
-    raw_bytes = await file.read()
+    # Read upload incrementally up to max_upload_size_bytes + 1 to prevent OOM DoS
+    max_bytes = settings.max_upload_size_bytes
+    chunks: list[bytes] = []
+    total_read = 0
+    while True:
+        piece = await file.read(65536)
+        if not piece:
+            break
+        total_read += len(piece)
+        if total_read > max_bytes:
+            raise AppError(
+                f"File exceeds maximum allowed size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
+                status_code=413,
+                error_code="file_too_large",
+            )
+        chunks.append(piece)
+    raw_bytes = b"".join(chunks)
+
     pipeline = DocumentIngestionPipeline(
         session=session,
         embedding_provider=embedding_provider,

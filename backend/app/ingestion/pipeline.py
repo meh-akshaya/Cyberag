@@ -1,4 +1,4 @@
-"""End-to-end document ingestion pipeline: validate -> extract -> chunk -> embed -> index."""
+"""End-to-end document ingestion pipeline: validate -> extract -> inspect -> chunk -> embed."""
 
 import uuid
 from pathlib import Path
@@ -11,11 +11,13 @@ from app.core.logging import get_logger
 from app.ingestion.chunker import chunk_pages
 from app.ingestion.extractors import extract_text_from_bytes
 from app.ingestion.validator import validate_upload_bytes
-from app.models.audit import AuditLog
+from app.models.audit import AuditLog, SecurityEvent
 from app.models.auth import User
 from app.models.knowledge import Document
 from app.rag.embeddings import EmbeddingProvider
 from app.repositories.knowledge_repo import KnowledgeRepository
+from app.security.dlp import redact_secrets
+from app.security.injection_detector import assess_text_for_injection
 
 logger = get_logger(__name__)
 
@@ -44,7 +46,7 @@ class DocumentIngestionPipeline:
         category: str,
         source_origin: str = "user_upload",
     ) -> tuple[Document, int]:
-        """Validate, store, chunk, embed, and persist a document."""
+        """Validate, store, scan, chunk, embed, and persist a document."""
         collection = await self.repo.get_writable_collection(collection_id, user)
         validated = validate_upload_bytes(
             filename=filename,
@@ -104,13 +106,38 @@ class DocumentIngestionPipeline:
             if not chunks:
                 raise AppError("No extractable text found in document.", status_code=400)
 
-            vectors = await self.embedding_provider.embed_documents([c.content for c in chunks])
+            # Inspect normalized chunks for indirect prompt injection & embedded secrets
+            max_risk = 0.0
+            matched_signals: set[str] = set()
+            dlp_types: set[str] = set()
+            sanitized_contents: list[str] = []
+
+            for c in chunks:
+                assessment = assess_text_for_injection(c.content, is_document=True)
+                if assessment.risk_score > max_risk:
+                    max_risk = assessment.risk_score
+                matched_signals.update(assessment.matched_signals)
+
+                dlp_res = redact_secrets(c.content)
+                if dlp_res.had_redactions:
+                    dlp_types.update(dlp_res.redacted_types)
+                sanitized_contents.append(dlp_res.text)
+
+            should_quarantine = max_risk >= self.settings.INJECTION_QUARANTINE_THRESHOLD
+            doc.injection_risk_score = max_risk
+            doc.security_flags_json = {
+                "matched_signals": sorted(matched_signals),
+                "dlp_redacted_types": sorted(dlp_types),
+                "quarantined": should_quarantine,
+            }
+
+            vectors = await self.embedding_provider.embed_documents(sanitized_contents)
             chunk_rows = [
                 {
                     "chunk_index": c.chunk_index,
                     "page_number": c.page_number,
                     "section_heading": c.section_heading,
-                    "content": c.content,
+                    "content": clean_content,
                     "token_count": c.token_count,
                     "metadata_json": {
                         "filename": doc.filename,
@@ -121,7 +148,7 @@ class DocumentIngestionPipeline:
                         "section_heading": c.section_heading,
                     },
                 }
-                for c in chunks
+                for c, clean_content in zip(chunks, sanitized_contents, strict=True)
             ]
             chunk_count = await self.repo.save_chunks_and_embeddings(
                 document=doc,
@@ -129,8 +156,41 @@ class DocumentIngestionPipeline:
                 vectors=vectors,
                 model_name=self.embedding_provider.model_name,
                 dimensions=self.embedding_provider.dimensions,
+                is_quarantined=should_quarantine,
             )
-            doc.status = "indexed"
+            doc.status = "quarantined" if should_quarantine else "indexed"
+
+            if should_quarantine or matched_signals:
+                self.session.add(
+                    SecurityEvent(
+                        user_id=user.id,
+                        document_id=doc.id,
+                        event_type="indirect_injection_doc",
+                        severity="high" if should_quarantine else "medium",
+                        risk_score=max_risk,
+                        action_taken="quarantined" if should_quarantine else "allowed_flagged",
+                        reason=(
+                            "Document quarantined due to suspicious prompt injection signals."
+                            if should_quarantine
+                            else "Suspicious instruction-like phrases flagged in untrusted upload."
+                        ),
+                        details_json={"signals": sorted(matched_signals)},
+                    )
+                )
+
+            if dlp_types:
+                self.session.add(
+                    SecurityEvent(
+                        user_id=user.id,
+                        document_id=doc.id,
+                        event_type="dlp_redaction",
+                        severity="medium",
+                        risk_score=0.6,
+                        action_taken="redacted",
+                        reason="Credential or secret patterns redacted during document ingestion.",
+                        details_json={"redacted_types": sorted(dlp_types)},
+                    )
+                )
 
             self.session.add(
                 AuditLog(
@@ -144,6 +204,7 @@ class DocumentIngestionPipeline:
                         "sha256": doc.sha256_hash,
                         "chunk_count": chunk_count,
                         "trust_level": doc.trust_level,
+                        "status": doc.status,
                     },
                 )
             )
@@ -151,7 +212,6 @@ class DocumentIngestionPipeline:
             return doc, chunk_count
         except Exception as exc:
             await self.session.rollback()
-            # Clean up orphan blob on failure
             if blob_path.exists():
                 blob_path.unlink(missing_ok=True)
             logger.warning("Document ingestion failed for %s: %s", validated.safe_filename, exc)
