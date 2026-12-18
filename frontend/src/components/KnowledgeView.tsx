@@ -78,15 +78,25 @@ export function KnowledgeView() {
     setUploading(true);
 
     try {
+      let quarantinedCount = 0;
       for (const file of Array.from(files)) {
         const formData = new FormData();
         formData.append("file", file);
         formData.append("collection_id", selectedCollectionId);
         formData.append("category", category);
         formData.append("source_origin", sourceOrigin);
-        await api.uploadDocument(formData);
+        const uploaded = await api.uploadDocument(formData);
+        if (uploaded.status === "quarantined") {
+          quarantinedCount += 1;
+        }
       }
-      setSuccessMsg(`Ingested ${files.length} document(s) into pgvector.`);
+      if (quarantinedCount > 0) {
+        setError(
+          `${quarantinedCount} uploaded document(s) were automatically quarantined due to suspicious prompt injection signals and are excluded from retrieval.`
+        );
+      } else {
+        setSuccessMsg(`Ingested ${files.length} document(s) into pgvector.`);
+      }
       await refreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Document upload failed.");
@@ -342,6 +352,11 @@ export function KnowledgeView() {
                         >
                           {doc.status}
                         </span>
+                        {doc.injection_risk_score > 0 && (
+                          <div className="mt-0.5 text-[10px] text-amber-400">
+                            risk: {doc.injection_risk_score.toFixed(2)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-slate-300">{doc.chunk_count}</td>
                       <td className="px-4 py-3 font-mono text-[11px] text-slate-500">

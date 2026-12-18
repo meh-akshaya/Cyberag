@@ -31,7 +31,6 @@ export function AssistantView() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<Record<string, boolean>>({});
-  const [liveRetrieved, setLiveRetrieved] = useState<RetrievedChunkView[]>([]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const loadSidebar = useCallback(async () => {
@@ -102,50 +101,48 @@ export function AssistantView() {
     if (!input.trim() || sending) return;
 
     setError(null);
-    let targetConvId = activeConvId;
-    if (!targetConvId) {
-      const created = await api.createConversation(
-        input.trim().slice(0, 60),
-        selectedCollectionIds
-      );
-      setConversations((prev) => [created, ...prev]);
-      setActiveConvId(created.id);
-      targetConvId = created.id;
-    }
-
     const userText = input.trim();
-    setInput("");
     setSending(true);
-    setLiveRetrieved([]);
-
     const tempUserId = `temp-user-${Date.now()}`;
     const tempAssistantId = `temp-assistant-${Date.now()}`;
 
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: tempUserId,
-        conversation_id: targetConvId,
-        role: "user",
-        content: userText,
-        citations: [],
-        retrieved_chunks: [],
-        model_used: null,
-        created_at: new Date().toISOString(),
-      },
-      {
-        id: tempAssistantId,
-        conversation_id: targetConvId,
-        role: "assistant",
-        content: "",
-        citations: [],
-        retrieved_chunks: [],
-        model_used: null,
-        created_at: new Date().toISOString(),
-      },
-    ]);
-
     try {
+      let targetConvId = activeConvId;
+      if (!targetConvId) {
+        const created = await api.createConversation(
+          userText.slice(0, 60),
+          selectedCollectionIds
+        );
+        setConversations((prev) => [created, ...prev]);
+        setActiveConvId(created.id);
+        targetConvId = created.id;
+      }
+
+      setInput("");
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: tempUserId,
+          conversation_id: targetConvId,
+          role: "user",
+          content: userText,
+          citations: [],
+          retrieved_chunks: [],
+          model_used: null,
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: tempAssistantId,
+          conversation_id: targetConvId,
+          role: "assistant",
+          content: "",
+          citations: [],
+          retrieved_chunks: [],
+          model_used: null,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+
       await api.streamMessage(
         targetConvId,
         {
@@ -154,7 +151,6 @@ export function AssistantView() {
         },
         {
           onRetrieval: (chunks) => {
-            setLiveRetrieved(chunks);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === tempAssistantId ? { ...m, retrieved_chunks: chunks } : m
@@ -301,8 +297,7 @@ export function AssistantView() {
           ) : (
             messages.map((msg) => {
               const isUser = msg.role === "user";
-              const evidence =
-                msg.retrieved_chunks.length > 0 ? msg.retrieved_chunks : liveRetrieved;
+              const evidence = msg.retrieved_chunks;
               const isExpanded = !!expandedEvidenceIds[msg.id];
 
               return (

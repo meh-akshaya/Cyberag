@@ -236,7 +236,7 @@ export const api = {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
 
       const blocks = buffer.split("\n\n");
       buffer = blocks.pop() || "";
@@ -255,6 +255,8 @@ export const api = {
           handlers.onRetrieval(parsed.chunks || []);
         } else if (eventName === "token") {
           handlers.onToken(parsed.delta || "");
+        } else if (eventName === "error") {
+          throw new ApiError(parsed.message || "Assistant streaming failed.", 502);
         } else if (eventName === "done") {
           handlers.onDone(parsed);
         }
