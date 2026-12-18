@@ -25,5 +25,10 @@ out/
 
 # IDE
 .vscode/
-.idea/*.egg-info/
+.idea/
+
+# Generated Python package metadata
 *.egg-info/
+
+# Runtime data and uploaded files
+backend/data/
