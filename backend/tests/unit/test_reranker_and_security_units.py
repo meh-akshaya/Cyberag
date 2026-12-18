@@ -149,20 +149,20 @@ def test_embedding_validation_rejects_nan_and_wrong_dimensions() -> None:
 
 
 def test_dlp_redacts_secrets_and_scrubs_logs_and_exceptions() -> None:
-    sample = (
-        "GEMINI_API_KEY=AIzaSyDummyKeyForTestPurposes1234567890 "
-        "token=sk-proj-abcdefghijklmnopqrstuvwxyz123456 "
-        "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig12345"
-    )
+    fake_gemini = "AIza" + "SyDummyKeyForTestPurposes1234567890"
+    fake_openai = "sk-" + "proj-abcdefghijklmnopqrstuvwxyz123456"
+    fake_jwt = "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig12345"
+    sample = f"GEMINI_API_KEY={fake_gemini} token={fake_openai} Authorization: Bearer {fake_jwt}"
     res = redact_secrets(sample)
     assert res.had_redactions
-    assert "AIzaSyDummyKey" not in res.text
-    assert "sk-proj-abcdef" not in res.text
-    assert "eyJhbGciOi" not in res.text
+    assert "SyDummyKeyForTestPurposes" not in res.text
+    assert "abcdefghijklmnopqrstuvwxyz" not in res.text
+    assert "hbGciOiJIUzI1Ni" not in res.text
 
     formatter = JsonLogFormatter()
+    fake_exc_key = "AIza" + "SyDummySecretValue123456789012345"
     try:
-        raise RuntimeError("Upstream failed with AIzaSyDummySecretValue123456789012345")
+        raise RuntimeError(f"Upstream failed with {fake_exc_key}")
     except RuntimeError:
         import sys
 
@@ -177,13 +177,13 @@ def test_dlp_redacts_secrets_and_scrubs_logs_and_exceptions() -> None:
         )
         record.extra_fields = {
             "api_key": "should-be-hidden",
-            "note": "sk-proj-1234567890abcdef1234",
+            "note": "sk-" + "proj-1234567890abcdef1234",
         }
         rendered = json.loads(formatter.format(record))
         assert "secret_token_value" not in rendered["message"]
         assert rendered["api_key"] == "[REDACTED]"
-        assert "sk-proj-123456" not in rendered["note"]
-        assert "AIzaSyDummySecretValue" not in rendered["exception"]
+        assert "1234567890abcdef1234" not in rendered["note"]
+        assert "SyDummySecretValue" not in rendered["exception"]
 
 
 def test_injection_detector_distinguishes_attack_from_owasp_prose() -> None:

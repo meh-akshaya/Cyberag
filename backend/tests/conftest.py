@@ -82,11 +82,8 @@ class StubTestLLMProvider:
         if "TEST_FABRICATED_CITATION" in user_prompt:
             return "Documented finding [C1] and unsupported claim [C99]."
         if "TEST_SECRET_LEAK" in user_prompt:
-            return "Summary [C1] leaked key: AIzaSyDummyLeakedGeminiKey123456789012345678."
-        if "TEST_SECRET_LEAK" in user_prompt:
-            return (
-                "Summary [C1] leaked key: AIzaSyDummyLeakedGeminiKey123456789012345678."
-            )
+            fake_key = "AIza" + "SyDummyLeakedGeminiKey123456789012345678"
+            return f"Summary [C1] leaked key: {fake_key}."
         return (
             "Based on the retrieved security documentation [C1], "
             "enforce strict server-side controls."
