@@ -79,9 +79,14 @@ class StubTestLLMProvider:
     model_name = "test-stub-llm"
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
-        # Echoes grounded summary referencing [C1] and probes invalid [C99] stripping if triggered
         if "TEST_FABRICATED_CITATION" in user_prompt:
             return "Documented finding [C1] and unsupported claim [C99]."
+        if "TEST_SECRET_LEAK" in user_prompt:
+            return "Summary [C1] leaked key: AIzaSyDummyLeakedGeminiKey123456789012345678."
+        if "TEST_SECRET_LEAK" in user_prompt:
+            return (
+                "Summary [C1] leaked key: AIzaSyDummyLeakedGeminiKey123456789012345678."
+            )
         return (
             "Based on the retrieved security documentation [C1], "
             "enforce strict server-side controls."
