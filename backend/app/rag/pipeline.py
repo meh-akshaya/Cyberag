@@ -22,7 +22,7 @@ from app.rag.llm_provider import LLMProvider
 from app.rag.reranker import Reranker, select_context_chunks
 from app.rag.retriever import HybridRetriever, RetrievedChunk
 from app.repositories.knowledge_repo import KnowledgeRepository
-from app.security.dlp import redact_secrets
+from app.security.dlp import redact_secrets, split_safe_stream_prefix
 from app.security.injection_detector import assess_text_for_injection
 
 logger = get_logger(__name__)
@@ -238,6 +238,20 @@ class RagPipeline:
             )
             return
 
+        if query_assessment.is_suspicious:
+            self.session.add(
+                SecurityEvent(
+                    user_id=user.id,
+                    conversation_id=conv.id,
+                    event_type="prompt_injection_query",
+                    severity="medium",
+                    risk_score=query_assessment.risk_score,
+                    action_taken="allowed_flagged",
+                    reason="Suspicious query phrasing flagged for audit.",
+                    details_json={"signals": query_assessment.matched_signals},
+                )
+            )
+
         selected, telemetry, start_ts = await self._retrieve_and_rerank(
             user=user,
             query=query,
@@ -280,7 +294,6 @@ class RagPipeline:
 
         collected_chunks: list[str] = []
         stream_buffer = ""
-        holdback_chars = 96
 
         try:
             async for delta in self.llm_provider.stream(
@@ -289,10 +302,9 @@ class RagPipeline:
             ):
                 collected_chunks.append(delta)
                 stream_buffer += delta
-                if len(stream_buffer) > holdback_chars:
-                    emit_len = len(stream_buffer) - holdback_chars
-                    safe_slice = redact_secrets(stream_buffer[:emit_len]).text
-                    stream_buffer = stream_buffer[emit_len:]
+                emit_prefix, stream_buffer = split_safe_stream_prefix(stream_buffer)
+                if emit_prefix:
+                    safe_slice = redact_secrets(emit_prefix).text
                     if safe_slice:
                         yield _sse_event("token", {"delta": safe_slice})
         except AppError as exc:
@@ -475,12 +487,14 @@ class RagPipeline:
                 "document_id": str(c.document_id),
                 "filename": c.filename,
                 "page_number": c.page_number,
-                "section_heading": c.section_heading,
+                "section_heading": (
+                    redact_secrets(c.section_heading).text if c.section_heading else None
+                ),
                 "trust_level": c.trust_level,
                 "relevance_score": round(
                     c.rerank_score if c.rerank_score is not None else c.rrf_score, 4
                 ),
-                "content": c.content,
+                "content": redact_secrets(c.content).text,
             }
             for idx, c in enumerate(chunks, start=1)
         ]

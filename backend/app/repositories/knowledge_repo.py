@@ -22,8 +22,7 @@ class KnowledgeRepository:
         return user.role.name == "admin"
 
     def _readable_collection_filter(self, user: User):
-        if self._is_admin(user):
-            return True
+        # Administrators do NOT automatically gain read access to other users' private collections.
         return or_(
             DocumentCollection.owner_id == user.id,
             DocumentCollection.visibility.in_(("shared_read", "curated_public")),
@@ -56,7 +55,9 @@ class KnowledgeRepository:
         self, collection_id: uuid.UUID, user: User
     ) -> DocumentCollection:
         col = await self.get_readable_collection(collection_id, user)
-        if not self._is_admin(user) and col.owner_id != user.id:
+        if col.owner_id != user.id and not (
+            self._is_admin(user) and col.visibility == "curated_public"
+        ):
             raise AuthorizationError("You do not have write permission for this collection.")
         return col
 
@@ -150,19 +151,22 @@ class KnowledgeRepository:
 
     async def get_writable_document(self, document_id: uuid.UUID, user: User) -> Document:
         doc, _ = await self.get_readable_document(document_id, user)
-        if not self._is_admin(user) and doc.owner_id != user.id:
-            raise AuthorizationError("Only the document owner or an admin can modify or delete it.")
+        col = await self.get_readable_collection(doc.collection_id, user)
+        if doc.owner_id != user.id and not (
+            self._is_admin(user) and col.visibility == "curated_public"
+        ):
+            raise AuthorizationError("Only the document owner can modify or delete it.")
         return doc
 
     async def get_document_chunks(self, document_id: uuid.UUID, user: User) -> list[DocumentChunk]:
         doc, _ = await self.get_readable_document(document_id, user)
-        # Quarantined documents' chunks are hidden from non-owner/non-admin callers
+        # Quarantined documents' chunks are hidden from everyone except the owner
         stmt = (
             select(DocumentChunk)
             .where(DocumentChunk.document_id == doc.id)
             .order_by(DocumentChunk.chunk_index.asc())
         )
-        if doc.status == "quarantined" and not self._is_admin(user) and doc.owner_id != user.id:
+        if doc.status == "quarantined" and doc.owner_id != user.id:
             return []
         return list((await self.session.execute(stmt)).scalars().all())
 

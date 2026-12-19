@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.rag.retriever import RetrievedChunk
+from app.security.dlp import redact_secrets
 
 _CITE_REF_RE = re.compile(r"\[(C\d+)\]")
 
@@ -46,12 +47,14 @@ def verify_and_extract_citations(
                 "document_id": str(chunk.document_id),
                 "filename": chunk.filename,
                 "page_number": chunk.page_number,
-                "section_heading": chunk.section_heading,
+                "section_heading": (
+                    redact_secrets(chunk.section_heading).text if chunk.section_heading else None
+                ),
                 "trust_level": chunk.trust_level,
                 "relevance_score": round(
                     chunk.rerank_score if chunk.rerank_score is not None else chunk.rrf_score, 4
                 ),
-                "snippet": chunk.content[:280],
+                "snippet": redact_secrets(chunk.content[:280]).text,
             }
         )
 

@@ -123,6 +123,14 @@ class DocumentIngestionPipeline:
                     dlp_types.update(dlp_res.redacted_types)
                 sanitized_contents.append(dlp_res.text)
 
+            # Scan adjacent chunk boundaries to catch multi-chunk split prompt injections
+            for idx in range(len(chunks) - 1):
+                boundary_window = f"{chunks[idx].content}\n{chunks[idx + 1].content}"
+                window_assessment = assess_text_for_injection(boundary_window, is_document=True)
+                if window_assessment.risk_score > max_risk:
+                    max_risk = window_assessment.risk_score
+                matched_signals.update(window_assessment.matched_signals)
+
             should_quarantine = max_risk >= self.settings.INJECTION_QUARANTINE_THRESHOLD
             doc.injection_risk_score = max_risk
             doc.security_flags_json = {
@@ -136,7 +144,9 @@ class DocumentIngestionPipeline:
                 {
                     "chunk_index": c.chunk_index,
                     "page_number": c.page_number,
-                    "section_heading": c.section_heading,
+                    "section_heading": (
+                        redact_secrets(c.section_heading).text if c.section_heading else None
+                    ),
                     "content": clean_content,
                     "token_count": c.token_count,
                     "metadata_json": {
@@ -145,7 +155,9 @@ class DocumentIngestionPipeline:
                         "trust_level": doc.trust_level,
                         "source_origin": doc.source_origin,
                         "page_number": c.page_number,
-                        "section_heading": c.section_heading,
+                        "section_heading": (
+                            redact_secrets(c.section_heading).text if c.section_heading else None
+                        ),
                     },
                 }
                 for c, clean_content in zip(chunks, sanitized_contents, strict=True)
