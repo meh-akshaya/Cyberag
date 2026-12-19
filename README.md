@@ -25,6 +25,19 @@ CyberSec RAG is structured as a clean, auditable **modular monolith** built with
 
 ---
 
+## Screenshots
+
+### AI Assistant — Grounded Responses, Citations & End-to-End DLP Redaction
+![CyberSec RAG AI Assistant showing verified C1 citation and DLP secret redaction](docs/images/ai-assistant.jpg)
+
+### Knowledge Base — Trust Tiers, SHA-256 Deduplication & Automatic Quarantine
+![CyberSec RAG Knowledge Base showing indexed documents and quarantined high-risk upload](docs/images/knowledge-base.jpg)
+
+### Authentication — Argon2id & Rotating Refresh Token Sessions
+![CyberSec RAG Sign In screen](docs/images/login.png)
+
+---
+
 ## System Architecture
 
 ```text
@@ -147,6 +160,7 @@ cyberag/
 │   ├── next.config.ts
 │   └── package.json
 ├── docs/
+│   ├── images/                   # UI screenshots embedded in README.md
 │   ├── release1_architecture.md
 │   └── security_validation_phase1.md
 ├── docker-compose.yml
